@@ -53,7 +53,7 @@ export default function Header({
                 <button
                   key={tab.id}
                   onClick={() => handleNav(tab.id)}
-                  className={`text-sm font-semibold transition-all relative py-2 ${isActive
+                  className={`text-sm font-semibold whitespace-nowrap transition-all relative py-2 ${isActive
                       ? 'text-primary font-bold after:content-[""] after:absolute after:-bottom-1 after:left-0 after:w-full after:h-0.5 after:bg-primary'
                       : 'text-slate-600 dark:text-slate-300 hover:text-primary'
                     }`}
