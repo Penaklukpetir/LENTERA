@@ -123,6 +123,14 @@ html, body {
   transition: none;
 }
 
+/* Disable global transform/layout transitions inside Leaflet so drag & zoom stay 60fps */
+.leaflet-container,
+.leaflet-container *,
+.leaflet-container *::before,
+.leaflet-container *::after {
+  transition: none !important;
+}
+
 /* Text selection color */
 ::selection {
   background: rgba(75, 238, 43, 0.25);
@@ -171,7 +179,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 .app-header {
   height: 70px;
   background-color: var(--bg-secondary);
-  border-b: 1px solid var(--border-color);
   padding: 0 24px;
   display: flex;
   align-items: center;

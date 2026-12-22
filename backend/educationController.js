@@ -31,6 +31,34 @@ export const createEducationModule = async (req, res) => {
   }
 };
 
+export const updateEducationModule = async (req, res) => {
+  const { id } = req.params;
+  const { slug, title, category, sub_info, description, image_url } = req.body;
+
+  try {
+    const result = await pool.query(
+      `UPDATE education_modules
+       SET slug = COALESCE(NULLIF($1, ''), slug),
+           title = COALESCE(NULLIF($2, ''), title),
+           category = COALESCE(NULLIF($3, ''), category),
+           sub_info = COALESCE($4, sub_info),
+           description = COALESCE($5, description),
+           image_url = COALESCE(NULLIF($6, ''), image_url),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $7 AND deleted_at IS NULL
+       RETURNING *`,
+      [slug ?? null, title ?? null, category ?? null, sub_info ?? null, description ?? null, image_url ?? null, id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Education module not found.' });
+    }
+    return res.status(200).json({ message: 'Education module updated.', module: result.rows[0] });
+  } catch (err) {
+    console.error('Update education_module error:', err);
+    return res.status(500).json({ error: 'Failed to update education module.' });
+  }
+};
+
 export const deleteEducationModule = async (req, res) => {
   const { id } = req.params;
   try {

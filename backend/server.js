@@ -30,11 +30,12 @@ import {
   disburseSponsorship,
 } from './sponsorController.js';
 import { getEResources, createEResource, updateEResource, deleteEResource } from './eresourceController.js';
-import { getEducationModules, createEducationModule, deleteEducationModule } from './educationController.js';
+import { getEducationModules, createEducationModule, updateEducationModule, deleteEducationModule } from './educationController.js';
 import { getAdminUsers, createAdminUser, deleteAdminUser } from './userController.js';
 import { getReviews, createReview, toggleApproveReview, deleteReview } from './reviewController.js';
 
 import { getDestinations, createDestination, updateDestination, deleteDestination } from './destinationController.js';
+import { getPublicSettings, getVillageSettings, updateVillageSettings } from './settingsController.js';
 import { getTourGuides, createGuideBooking, getGuideBookings, updateGuideBookingStatus } from './guideController.js';
 import { createSosAlert, getSosAlerts, updateSosStatus } from './sosController.js';
 import { getDashboardSummary } from './dashboardController.js';
@@ -152,6 +153,7 @@ app.delete('/api/eresources/:id', authenticateToken, requireRole(['admin', 'vill
 // Education Modules Routes
 app.get('/api/education', getEducationModules);
 app.post('/api/education', authenticateToken, requireRole(['admin', 'village']), createEducationModule);
+app.put('/api/education/:id', authenticateToken, requireRole(['admin', 'village']), updateEducationModule);
 app.delete('/api/education/:id', authenticateToken, requireRole(['admin', 'village']), deleteEducationModule);
 
 // Admin Users Management Routes (Kepala Desa provisions accounts)
@@ -178,6 +180,11 @@ app.get('/api/guides', getTourGuides);
 app.post('/api/guides', createGuideBooking);
 app.get('/api/guides/bookings', authenticateToken, requireRole(['admin', 'village']), getGuideBookings);
 app.put('/api/guides/bookings/:id', authenticateToken, requireRole(['admin', 'village']), updateGuideBookingStatus);
+
+// Village Contact Settings (SOS & guide WhatsApp numbers)
+app.get('/api/settings/public', getPublicSettings);
+app.get('/api/settings', authenticateToken, requireRole(['admin', 'village']), getVillageSettings);
+app.put('/api/settings', authenticateToken, requireRole(['admin', 'village']), updateVillageSettings);
 
 // Emergency SOS Routes
 app.post('/api/sos', createSosAlert);

@@ -28,6 +28,72 @@ const formatPct = (value) =>
     ? '—'
     : `${Number(value).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%`;
 
+const toSlug = (text) =>
+  String(text || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const EDU_CATEGORY_PRESETS = ['KOPI', 'BUDIDAYA', 'PRODUKSI', 'TANI', 'AGROWISATA'];
+const DEST_DEFAULT_IMG = 'https://images.unsplash.com/photo-1464226184884-fa280b87c399?auto=format&fit=crop&q=80&w=600';
+const EDU_DEFAULT_IMG = 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?w=300';
+
+const TAB_SUBTITLES = {
+  dashboard: 'PEMANTAUAN & PERSETUJUAN',
+  gis: 'PEMETAAN SPASIAL LAHAN',
+  farmers: 'REGISTRASI KELOMPOK TANI',
+  plots: 'INVENTARIS LAHAN KOPI',
+  navigation: 'WISATA, PEMANDU & SOS',
+  eresource: 'PUBLIKASI & ULASAN PUBLIK',
+  education: 'KATALOG MODUL EDUKASI',
+  accounts: 'MANAJEMEN AKSES STAF',
+  sponsorship: 'KEMITRAAN & PENDANAAN',
+  settings: 'KONFIGURASI KONTAK DESA',
+  about: 'INFORMASI PENGEMBANG',
+};
+
+function getYouTubeEmbedUrl(url) {
+  if (!url) return '';
+  const match = String(url).match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([a-zA-Z0-9_-]{11})/);
+  return match ? `https://www.youtube.com/embed/${match[1]}` : '';
+}
+
+function SideDrawer({ open, onClose, eyebrow, title, children, footer }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end">
+      <div className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="relative w-full max-w-lg h-full bg-white dark:bg-slate-950 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
+        <div className="flex items-start justify-between gap-3 px-6 py-5 border-b border-slate-100 dark:border-slate-800 shrink-0">
+          <div>
+            {eyebrow && <div className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">{eyebrow}</div>}
+            <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">{title}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+            title="Tutup"
+          >
+            <span className="material-symbols-outlined text-lg">close</span>
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        {footer && (
+          <div className="px-6 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 shrink-0">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const FARMER_PAGE_SIZE = 10;
 const DESTINATION_PAGE_SIZE = 5;
 const ERESOURCE_PAGE_SIZE = 6;
@@ -130,20 +196,61 @@ export default function DashboardView({
     setTimeout(() => setToastMsg(null), 3500);
   };
 
+  // Shared upload state
+  const [uploadingFile, setUploadingFile] = useState(false);
+
+  const uploadAdminFile = async (file) => {
+    if (!file) return null;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showToast('⚠️ Ukuran berkas melebihi batas 5 MB.');
+      return null;
+    }
+    const formData = new FormData();
+    formData.append('file', file);
+    setUploadingFile(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/upload`, { method: 'POST', headers: authHeaders, body: formData });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.url) {
+        showToast(`⚠️ ${data.error || 'Gagal mengunggah berkas.'}`);
+        return null;
+      }
+      return data.url;
+    } catch {
+      showToast('⚠️ Koneksi terputus saat mengunggah berkas.');
+      return null;
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
   // E-Resource State
   const [eresources, setEresources] = useState([]);
+  const [eresourceSubTab, setEresourceSubTab] = useState('info'); // 'info' | 'reviews'
+  const [eresourceSearch, setEresourceSearch] = useState('');
+  const [eresourceTypeFilter, setEresourceTypeFilter] = useState('ALL');
+  const [showEresourceDrawer, setShowEresourceDrawer] = useState(false);
+  const [editingEresourceId, setEditingEresourceId] = useState(null);
+  const [previewResource, setPreviewResource] = useState(null);
   const [eTitle, setETitle] = useState('');
-  const [eType, setEType] = useState('Text');
-  const [eStatus, setEStatus] = useState('Aktif');
+  const [eType, setEType] = useState('TEXT');
+  const [eStatus, setEStatus] = useState('AKTIF');
   const [eContent, setEContent] = useState('');
+  const [eAttachmentUrl, setEAttachmentUrl] = useState('');
 
   // Kelola Edukasi State
   const [eduModules, setEduModules] = useState([]);
+  const [eduSearch, setEduSearch] = useState('');
+  const [eduCategoryFilter, setEduCategoryFilter] = useState('ALL');
+  const [showEduDrawer, setShowEduDrawer] = useState(false);
+  const [editingEduId, setEditingEduId] = useState(null);
   const [eduSlug, setEduSlug] = useState('');
+  const [eduSlugEdited, setEduSlugEdited] = useState(false);
   const [eduTitle, setEduTitle] = useState('');
-  const [eduCategory, setEduCategory] = useState('');
+  const [eduCategory, setEduCategory] = useState('KOPI');
   const [eduSubInfo, setEduSubInfo] = useState('');
   const [eduDesc, setEduDesc] = useState('');
+  const [eduImageUrl, setEduImageUrl] = useState('');
 
   // Admin Account State
   const [adminAccounts, setAdminAccounts] = useState([]);
@@ -187,15 +294,41 @@ export default function DashboardView({
   const [allReviews, setAllReviews] = useState([]);
 
   // Destinasi Wisata CRUD State
+  const [showDestDrawer, setShowDestDrawer] = useState(false);
+  const [destSearch, setDestSearch] = useState('');
+  const [destTagFilter, setDestTagFilter] = useState('ALL');
   const [editingDestId, setEditingDestId] = useState(null);
   const [destName, setDestName] = useState('');
   const [destTag, setDestTag] = useState('Alam & Fotografi');
   const [destElevation, setDestElevation] = useState('950 MDPL');
   const [destPrice, setDestPrice] = useState('Rp 15.000 / orang');
   const [destHours, setDestHours] = useState('08:00 - 18:00 WIB');
-  const [destImg, setDestImg] = useState('https://images.unsplash.com/photo-1578507065211-17b2d564c20f?w=600');
+  const [destImg, setDestImg] = useState(DEST_DEFAULT_IMG);
+  const [destImages, setDestImages] = useState([]);
+  const [destGuideName, setDestGuideName] = useState('');
+  const [destGuidePhone, setDestGuidePhone] = useState('');
   const [destDesc, setDestDesc] = useState('');
   const [destHighlights, setDestHighlights] = useState('Spot Foto, Udara Segar, Parkir');
+
+  const resetDestinationForm = () => {
+    setEditingDestId(null);
+    setDestName('');
+    setDestTag('Alam & Fotografi');
+    setDestElevation('950 MDPL');
+    setDestPrice('Rp 15.000 / orang');
+    setDestHours('08:00 - 18:00 WIB');
+    setDestImg(DEST_DEFAULT_IMG);
+    setDestImages([]);
+    setDestGuideName('');
+    setDestGuidePhone('');
+    setDestDesc('');
+    setDestHighlights('Spot Foto, Udara Segar, Parkir');
+  };
+
+  // Pengaturan Desa (nomor SOS & pemandu)
+  const [villageSettings, setVillageSettings] = useState({ sos_phone: '', guide_phone: '', updated_at: null });
+  const [settingsForm, setSettingsForm] = useState({ sos_phone: '', guide_phone: '' });
+  const [settingsSaving, setSettingsSaving] = useState(false);
 
   const refreshDestinations = async () => {
     try {
@@ -218,13 +351,17 @@ export default function DashboardView({
     }
 
     const hlArray = destHighlights.split(',').map(s => s.trim()).filter(Boolean);
+    const gallery = destImages.length > 0 ? destImages : (destImg ? [destImg] : []);
     const payload = {
       name: destName,
       tag: destTag,
       elevation: destElevation,
       price: destPrice,
       hours: destHours,
-      img_url: destImg,
+      img_url: gallery[0],
+      images: gallery,
+      guide_name: destGuideName.trim(),
+      guide_phone: destGuidePhone.trim(),
       description: destDesc || destName,
       highlights: hlArray.length > 0 ? hlArray : ['Wisata Desa Kucur']
     };
@@ -248,9 +385,8 @@ export default function DashboardView({
       }
 
       showToast(editingDestId ? '✓ Destinasi wisata diperbarui!' : '✓ Destinasi wisata ditambahkan!');
-      setEditingDestId(null);
-      setDestName('');
-      setDestDesc('');
+      resetDestinationForm();
+      setShowDestDrawer(false);
       await refreshDestinations();
     } catch (err) {
       showToast('⚠️ Koneksi terputus. Coba lagi.');
@@ -258,15 +394,22 @@ export default function DashboardView({
   };
 
   const handleEditDestination = (dest) => {
+    const imgs = Array.isArray(dest.images) && dest.images.length > 0
+      ? dest.images
+      : (dest.img ? [dest.img] : []);
     setEditingDestId(dest.id);
     setDestName(dest.name || '');
     setDestTag(dest.tag || 'Alam & Fotografi');
     setDestElevation(dest.elevation || '950 MDPL');
     setDestPrice(dest.price || 'Rp 15.000 / orang');
     setDestHours(dest.hours || '08:00 - 18:00 WIB');
-    setDestImg(dest.img || 'https://images.unsplash.com/photo-1578507065211-17b2d564c20f?w=600');
+    setDestImg(imgs[0] || DEST_DEFAULT_IMG);
+    setDestImages(imgs);
+    setDestGuideName(dest.guide_name || '');
+    setDestGuidePhone(dest.guide_phone || '');
     setDestDesc(dest.desc || '');
     setDestHighlights(Array.isArray(dest.highlights) ? dest.highlights.join(', ') : 'Spot Foto');
+    setShowDestDrawer(true);
   };
 
   const handleDeleteDestination = async (id) => {
@@ -293,12 +436,63 @@ export default function DashboardView({
     }
   };
 
+  const fetchVillageSettings = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/settings`, { headers: authHeaders });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`⚠️ ${data.error || 'Gagal memuat pengaturan desa.'}`);
+        return;
+      }
+      setVillageSettings(data.data || {});
+      setSettingsForm({
+        sos_phone: data.data?.sos_phone || '',
+        guide_phone: data.data?.guide_phone || ''
+      });
+    } catch (err) {
+      console.error('Fetch village settings failed:', err);
+    }
+  };
+
+  const handleSaveVillageSettings = async (e) => {
+    e.preventDefault();
+    if (!token) {
+      showToast('⚠️ Sesi login tidak tersedia. Silakan masuk kembali.');
+      return;
+    }
+    setSettingsSaving(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/settings`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(settingsForm)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`⚠️ ${data.error || 'Gagal menyimpan pengaturan desa.'}`);
+        return;
+      }
+      setVillageSettings(data.data || {});
+      setSettingsForm({
+        sos_phone: data.data?.sos_phone || '',
+        guide_phone: data.data?.guide_phone || ''
+      });
+      showToast('✓ Nomor darurat dan pemandu tersimpan.');
+    } catch (err) {
+      showToast('⚠️ Koneksi terputus. Pengaturan belum tersimpan.');
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
   // Fetch initial data from PostgreSQL Backend
   useEffect(() => {
     fetchEResources();
     fetchEducationModules();
     fetchAdminUsers();
     fetchReviews();
+    fetchVillageSettings();
   }, [token]);
 
   useEffect(() => {
@@ -805,41 +999,107 @@ export default function DashboardView({
     };
   };
 
-  const destinationPagination = paginate(destinations, destPage, DESTINATION_PAGE_SIZE);
-  const eresourcePagination = paginate(eresources, eresourcePage, ERESOURCE_PAGE_SIZE);
-  const eduModulePagination = paginate(eduModules, eduModulePage, EDU_MODULE_PAGE_SIZE);
+  const filteredDestinations = useMemo(() => {
+    const term = destSearch.trim().toLowerCase();
+    return destinations.filter((dest) => {
+      const matchSearch = !term || (dest.name || '').toLowerCase().includes(term) || (dest.desc || '').toLowerCase().includes(term) || (dest.guide_name || '').toLowerCase().includes(term);
+      const matchTag = destTagFilter === 'ALL' || dest.tag === destTagFilter;
+      return matchSearch && matchTag;
+    });
+  }, [destinations, destSearch, destTagFilter]);
+
+  const filteredEResources = useMemo(() => {
+    const term = eresourceSearch.trim().toLowerCase();
+    return eresources.filter((item) => {
+      const type = String(item.type || 'TEXT').toUpperCase();
+      const matchSearch = !term || (item.title || '').toLowerCase().includes(term) || (item.content || '').toLowerCase().includes(term);
+      const matchType = eresourceTypeFilter === 'ALL' || type === eresourceTypeFilter;
+      return matchSearch && matchType;
+    });
+  }, [eresources, eresourceSearch, eresourceTypeFilter]);
+
+  const filteredEduModules = useMemo(() => {
+    const term = eduSearch.trim().toLowerCase();
+    return eduModules.filter((mod) => {
+      const cat = String(mod.category || 'KOPI').toUpperCase();
+      const matchSearch = !term || (mod.title || '').toLowerCase().includes(term) || (mod.description || '').toLowerCase().includes(term);
+      const matchCat = eduCategoryFilter === 'ALL' || cat === eduCategoryFilter;
+      return matchSearch && matchCat;
+    });
+  }, [eduModules, eduSearch, eduCategoryFilter]);
+
+  const eduCategories = useMemo(() => {
+    const set = new Set(EDU_CATEGORY_PRESETS);
+    eduModules.forEach((m) => { if (m.category) set.add(String(m.category).toUpperCase()); });
+    return [...set];
+  }, [eduModules]);
+
+  const destinationPagination = paginate(filteredDestinations, destPage, DESTINATION_PAGE_SIZE);
+  const eresourcePagination = paginate(filteredEResources, eresourcePage, ERESOURCE_PAGE_SIZE);
+  const eduModulePagination = paginate(filteredEduModules, eduModulePage, EDU_MODULE_PAGE_SIZE);
   const reviewPagination = paginate(allReviews, reviewPage, REVIEW_PAGE_SIZE);
   const sponsorshipPagination = paginate(sponsorshipList, sponsorshipPage, SPONSORSHIP_PAGE_SIZE);
 
-  // Add E-Resource (DB POST)
-  const handleAddEResource = async (e) => {
+  const resetEResourceForm = () => {
+    setEditingEresourceId(null);
+    setETitle('');
+    setEType('TEXT');
+    setEStatus('AKTIF');
+    setEContent('');
+    setEAttachmentUrl('');
+  };
+
+  const openEditEResource = (item) => {
+    setEditingEresourceId(item.id);
+    setETitle(item.title || '');
+    setEType(String(item.type || 'TEXT').toUpperCase());
+    setEStatus(String(item.status || 'AKTIF').toUpperCase());
+    setEContent(item.content || '');
+    setEAttachmentUrl(item.attachment_url || '');
+    setShowEresourceDrawer(true);
+  };
+
+  // Add / Update E-Resource
+  const handleSaveEResource = async (e) => {
     e.preventDefault();
-    if (!eTitle) return;
+    if (!eTitle.trim()) return;
+    if ((eType === 'PDF' || eType === 'VIDEO') && !eAttachmentUrl.trim() && !eContent.trim()) {
+      showToast(`⚠️ Unggah berkas atau masukkan URL ${eType} terlebih dahulu.`);
+      return;
+    }
     try {
-      const res = await fetch(`${API_BASE_URL}/eresources`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          title: eTitle,
-          type: eType.toUpperCase(),
-          status: eStatus.toUpperCase(),
-          content: eContent
-        })
-      });
+      const res = await fetch(
+        editingEresourceId ? `${API_BASE_URL}/eresources/${editingEresourceId}` : `${API_BASE_URL}/eresources`,
+        {
+          method: editingEresourceId ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            title: eTitle.trim(),
+            type: eType.toUpperCase(),
+            status: eStatus.toUpperCase(),
+            content: eContent,
+            attachment_url: eType === 'TEXT' ? '' : eAttachmentUrl.trim(),
+          })
+        }
+      );
       if (res.ok) {
-        showToast('✓ Informasi desa berhasil disimpan.');
-        setETitle('');
-        setEContent('');
+        showToast(editingEresourceId ? '✓ Informasi desa diperbarui.' : '✓ Informasi desa berhasil disimpan.');
+        resetEResourceForm();
+        setShowEresourceDrawer(false);
         fetchEResources();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        showToast(`⚠️ ${data.error || 'Gagal menyimpan E-Resource.'}`);
       }
-    } catch (err) {
+    } catch {
       showToast('⚠️ Gagal menyimpan E-Resource.');
     }
   };
 
   // Toggle/Update E-Resource Status (DB PUT)
   const handleToggleEResourceStatus = async (item) => {
-    const newStatus = item.status === 'AKTIF' ? 'NONAKTIF' : 'AKTIF';
+    const currentStatus = String(item.status || 'AKTIF').toUpperCase();
+    const newStatus = currentStatus === 'AKTIF' ? 'NONAKTIF' : 'AKTIF';
     try {
       const res = await fetch(`${API_BASE_URL}/eresources/${item.id}`, {
         method: 'PUT',
@@ -847,10 +1107,10 @@ export default function DashboardView({
         body: JSON.stringify({ status: newStatus })
       });
       if (res.ok) {
-        showToast(`✓ Status informasi diubah menjadi ${newStatus === 'AKTIF' ? 'Aktif' : 'Nonaktif'}.`);
+        showToast(`✓ Status diubah menjadi ${newStatus === 'AKTIF' ? 'Aktif' : 'Nonaktif'}.`);
         fetchEResources();
       }
-    } catch (err) {
+    } catch {
       showToast('⚠️ Gagal memperbarui status.');
     }
   };
@@ -864,34 +1124,64 @@ export default function DashboardView({
         showToast('✓ Informasi desa berhasil dihapus.');
         fetchEResources();
       }
-    } catch (err) {
+    } catch {
       showToast('⚠️ Gagal menghapus item.');
     }
   };
 
-  // Add Education Module (DB POST)
-  const handleAddEducationModule = async (e) => {
+  const resetEduForm = () => {
+    setEditingEduId(null);
+    setEduTitle('');
+    setEduSlug('');
+    setEduSlugEdited(false);
+    setEduCategory('KOPI');
+    setEduSubInfo('');
+    setEduDesc('');
+    setEduImageUrl('');
+  };
+
+  const openEditEduModule = (mod) => {
+    setEditingEduId(mod.id);
+    setEduTitle(mod.title || '');
+    setEduSlug(mod.slug || '');
+    setEduSlugEdited(true);
+    setEduCategory(String(mod.category || 'KOPI').toUpperCase());
+    setEduSubInfo(mod.sub_info || '');
+    setEduDesc(mod.description || '');
+    setEduImageUrl(mod.image_url || '');
+    setShowEduDrawer(true);
+  };
+
+  // Add / Update Education Module
+  const handleSaveEducationModule = async (e) => {
     e.preventDefault();
-    if (!eduTitle) return;
+    if (!eduTitle.trim()) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/education`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          slug: eduSlug || eduTitle.toLowerCase().replace(/\s+/g, '-'),
-          title: eduTitle,
-          category: eduCategory || 'KOPI',
-          sub_info: eduSubInfo || '12 Modul',
-          description: eduDesc,
-          image_url: 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?w=300'
-        })
-      });
+      const res = await fetch(
+        editingEduId ? `${API_BASE_URL}/education/${editingEduId}` : `${API_BASE_URL}/education`,
+        {
+          method: editingEduId ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            slug: toSlug(eduSlug || eduTitle),
+            title: eduTitle.trim(),
+            category: (eduCategory || 'KOPI').trim().toUpperCase(),
+            sub_info: eduSubInfo.trim() || '12 Modul',
+            description: eduDesc.trim(),
+            image_url: eduImageUrl.trim() || EDU_DEFAULT_IMG
+          })
+        }
+      );
       if (res.ok) {
-        showToast('✓ Modul Edukasi baru berhasil disimpan!');
-        setEduTitle(''); setEduSlug(''); setEduCategory(''); setEduSubInfo(''); setEduDesc('');
+        showToast(editingEduId ? '✓ Modul edukasi diperbarui!' : '✓ Modul edukasi baru berhasil disimpan!');
+        resetEduForm();
+        setShowEduDrawer(false);
         fetchEducationModules();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        showToast(`⚠️ ${data.error || 'Gagal menyimpan modul.'}`);
       }
-    } catch (err) {
+    } catch {
       showToast('⚠️ Gagal menyimpan modul.');
     }
   };
@@ -1260,7 +1550,7 @@ export default function DashboardView({
 
             <div className="min-w-0">
               <div className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest truncate">
-                PEMANTAUAN &amp; PERSETUJUAN
+                {TAB_SUBTITLES[activeTab] || 'PANEL PERANGKAT DESA'}
               </div>
               <h1 className="text-base sm:text-2xl font-extrabold text-slate-900 dark:text-white capitalize truncate">
                 {activeTab === 'dashboard' ? 'Dashboard' : 
@@ -2017,201 +2307,108 @@ export default function DashboardView({
 
           {/* KELOLA WISATA & GUIDE TAB */}
           {activeTab === 'navigation' && (
-            <div className="p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Form Input / Edit Destinasi */}
-              <div className="lg:col-span-5 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">
-                      {editingDestId ? 'EDIT DESTINASI WISATA' : 'TAMBAH DESTINASI WISATA'}
-                    </span>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">
-                      {editingDestId ? 'Ubah Detail Destinasi' : 'Tambah Agrowisata Baru'}
-                    </h3>
-                  </div>
-                  <span className="material-symbols-outlined text-primary">explore</span>
-                </div>
-
-                <form onSubmit={handleAddOrUpdateDestination} className="space-y-3 text-xs">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">NAMA DESTINASI</label>
-                    <input 
-                      type="text" 
-                      placeholder="Contoh: Lembah Kopi Kucur" 
-                      value={destName} 
-                      onChange={e => setDestName(e.target.value)} 
-                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" 
-                      required 
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">KATEGORI / TAG</label>
-                      <select 
-                        value={destTag} 
-                        onChange={e => setDestTag(e.target.value)}
-                        className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
-                      >
-                        <option value="Alam & Fotografi">Alam & Fotografi</option>
-                        <option value="Edukasi Tani">Edukasi Tani</option>
-                        <option value="Pasca-Panen">Pasca-Panen</option>
-                        <option value="Budaya & Belanja">Budaya & Belanja</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">ELEVASI (MDPL)</label>
-                      <input 
-                        type="text" 
-                        placeholder="1100 MDPL" 
-                        value={destElevation} 
-                        onChange={e => setDestElevation(e.target.value)} 
-                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" 
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">HARGA TIKET</label>
-                      <input 
-                        type="text" 
-                        placeholder="Rp 15.000 / orang" 
-                        value={destPrice} 
-                        onChange={e => setDestPrice(e.target.value)} 
-                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" 
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">JAM OPERASIONAL</label>
-                      <input 
-                        type="text" 
-                        placeholder="08:00 - 17:00 WIB" 
-                        value={destHours} 
-                        onChange={e => setDestHours(e.target.value)} 
-                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" 
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">UNGGAH FOTO DESTINASI (FILE GAMBAR)</label>
-                    <div className="flex items-center gap-3">
-                      <input 
-                        type="file" 
-                        accept="image/*"
-                        id="dest-file-input"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const file = e.target.files[0];
-                          if (!file) return;
-                          const localUrl = URL.createObjectURL(file);
-                          setDestImg(localUrl);
-
-                          const formData = new FormData();
-                          formData.append('file', file);
-                          try {
-                            const res = await fetch(`${API_BASE_URL}/upload`, { method: 'POST', headers: authHeaders, body: formData });
-                            if (res.ok) {
-                              const data = await res.json();
-                              setDestImg(data.url);
-                            }
-                          } catch(err) {
-                            console.warn('Upload API fallback to local URL preview');
-                          }
-                        }}
-                      />
-                      <label 
-                        htmlFor="dest-file-input" 
-                        className="flex-1 px-4 py-2.5 bg-slate-100 dark:bg-slate-900 hover:bg-primary/20 border border-slate-200 dark:border-slate-800 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                      >
-                        <span className="material-symbols-outlined text-primary text-base">cloud_upload</span>
-                        <span>{destImg ? 'Ganti Foto Destinasi' : 'Unggah File Foto (.jpg / .png)'}</span>
-                      </label>
-                    </div>
-                    {destImg && (
-                      <div className="mt-2 relative w-full h-24 rounded-xl overflow-hidden border border-slate-700">
-                        <img src={destImg} alt="Preview" className="w-full h-full object-cover" />
-                      </div>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">HIGHLIGHTS (DIPISAH KOMA)</label>
-                    <input 
-                      type="text" 
-                      placeholder="Spot Foto, Udara Segar, Parkir" 
-                      value={destHighlights} 
-                      onChange={e => setDestHighlights(e.target.value)} 
-                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" 
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">DESKRIPSI DESTINASI</label>
-                    <textarea 
-                      rows={3} 
-                      placeholder="Tulis deskripsi singkat..." 
-                      value={destDesc} 
-                      onChange={e => setDestDesc(e.target.value)} 
-                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold resize-none" 
-                    />
-                  </div>
-
-                  <div className="flex gap-2 pt-2">
-                    <button type="submit" className="flex-1 bg-primary text-slate-900 font-extrabold py-3 rounded-xl shadow-md shadow-primary/20 hover:bg-primary/90 transition-all">
-                      {editingDestId ? 'Simpan Perubahan' : 'Tambah Destinasi'}
-                    </button>
-                    {editingDestId && (
-                      <button 
-                        type="button" 
-                        onClick={() => { setEditingDestId(null); setDestName(''); setDestDesc(''); }}
-                        className="px-4 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold py-3 rounded-xl"
-                      >
-                        Batal
-                      </button>
-                    )}
-                  </div>
-                </form>
-              </div>
-
-              {/* List Destinasi Wisata */}
-              <div className="lg:col-span-7 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
+            <div className="p-6 sm:p-8 space-y-6">
+              {/* Full-width Destination Catalog */}
+              <div className="bg-white dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-5">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div>
                     <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">KATALOG WISATA TANI</span>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Daftar Destinasi Aktif</h3>
+                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">
+                      Daftar Destinasi Aktif <span className="text-xs font-bold text-slate-400 ml-1">({filteredDestinations.length})</span>
+                    </h3>
                   </div>
-                  <span className="text-xs font-extrabold text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">{destinations.length} Destinasi</span>
-                </div>
 
-                <div className="space-y-3">
-                  {destinationPagination.rows.map(dest => (
-                    <div key={dest.id} className="p-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 flex items-center gap-4">
-                      <img src={dest.img} alt={dest.name} className="w-20 h-20 rounded-xl object-cover shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">{dest.name}</h4>
-                          <span className="px-2 py-0.5 rounded text-[9px] font-extrabold bg-primary/10 text-primary">{dest.tag}</span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 font-medium truncate">{dest.price} • {dest.elevation}</p>
-                        <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{dest.desc}</p>
-                      </div>
-
-                      <div className="flex flex-col gap-1.5 shrink-0">
-                        <button onClick={() => handleEditDestination(dest)} className="px-3 py-1 bg-primary text-slate-900 rounded-lg font-extrabold text-[11px]">Edit</button>
-                        <button onClick={() => handleDeleteDestination(dest.id)} className="px-3 py-1 bg-slate-900 text-white rounded-lg font-extrabold text-[11px]">Hapus</button>
-                      </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-slate-400 text-base absolute left-3 top-1/2 -translate-y-1/2">search</span>
+                      <input
+                        type="text"
+                        placeholder="Cari destinasi / pemandu..."
+                        value={destSearch}
+                        onChange={(e) => { setDestSearch(e.target.value); setDestPage(1); }}
+                        className="pl-9 pr-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold w-52 focus:outline-none focus:border-primary"
+                      />
                     </div>
-                  ))}
+                    <select
+                      value={destTagFilter}
+                      onChange={(e) => { setDestTagFilter(e.target.value); setDestPage(1); }}
+                      className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold"
+                    >
+                      <option value="ALL">Semua Kategori</option>
+                      <option value="Alam & Fotografi">Alam &amp; Fotografi</option>
+                      <option value="Edukasi Tani">Edukasi Tani</option>
+                      <option value="Pasca-Panen">Pasca-Panen</option>
+                      <option value="Budaya & Belanja">Budaya &amp; Belanja</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => { resetDestinationForm(); setShowDestDrawer(true); }}
+                      className="px-4 py-2 bg-primary hover:bg-primary/90 text-slate-900 font-extrabold text-xs rounded-xl shadow-sm flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-base">add</span>
+                      <span>Tambah Destinasi</span>
+                    </button>
+                  </div>
                 </div>
+
+                {destinationPagination.rows.length === 0 ? (
+                  <div className="py-12 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-400">
+                    Tidak ada destinasi yang cocok dengan filter saat ini.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {destinationPagination.rows.map((dest) => (
+                      <div key={dest.id} className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 overflow-hidden flex flex-col">
+                        <div className="relative h-36 bg-slate-200 dark:bg-slate-800">
+                          <img
+                            src={resolveServerUrl(dest.img) || DEST_DEFAULT_IMG}
+                            onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = DEST_DEFAULT_IMG; }}
+                            alt={dest.name}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-900/80 text-white">
+                            {dest.tag}
+                          </span>
+                          <span className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-900/75 text-white">
+                            {dest.images?.length || 1} foto
+                          </span>
+                        </div>
+                        <div className="p-4 flex-1 flex flex-col gap-2">
+                          <h4 className="text-sm font-extrabold text-slate-900 dark:text-white line-clamp-1">{dest.name}</h4>
+                          <p className="text-[11px] font-semibold text-slate-500">{dest.price} • {dest.elevation}</p>
+                          <p className="text-[11px] font-medium text-slate-400 line-clamp-1">
+                            Pemandu: {dest.guide_name || 'belum diisi'}{dest.guide_phone ? ` • ${dest.guide_phone}` : ''}
+                          </p>
+                          <p className="text-[11px] text-slate-500 line-clamp-2 flex-1">{dest.desc}</p>
+                          <div className="flex items-center gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => handleEditDestination(dest)}
+                              className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-400 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-sm">edit</span>
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteDestination(dest.id)}
+                              className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                              title="Hapus destinasi"
+                            >
+                              <span className="material-symbols-outlined text-sm">delete</span>
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <Pagination
                   page={destinationPagination.safePage}
                   pageCount={destinationPagination.pageCount}
-                  total={destinations.length}
+                  total={filteredDestinations.length}
                   pageSize={DESTINATION_PAGE_SIZE}
                   onPageChange={setDestPage}
                   itemLabel="destinasi"
@@ -2220,8 +2417,230 @@ export default function DashboardView({
                 />
               </div>
 
+              {/* Slide-over Drawer: Tambah / Edit Destinasi */}
+              <SideDrawer
+                open={showDestDrawer}
+                onClose={() => { setShowDestDrawer(false); resetDestinationForm(); }}
+                eyebrow={editingDestId ? 'EDIT DESTINASI WISATA' : 'TAMBAH DESTINASI WISATA'}
+                title={editingDestId ? 'Ubah Detail Destinasi' : 'Tambah Agrowisata Baru'}
+                footer={(
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      form="dest-drawer-form"
+                      disabled={uploadingFile}
+                      className="flex-1 bg-primary hover:bg-primary/90 disabled:opacity-60 text-slate-900 font-extrabold py-2.5 rounded-xl text-xs cursor-pointer"
+                    >
+                      {uploadingFile ? 'Mengunggah foto...' : (editingDestId ? 'Simpan Perubahan' : 'Simpan Destinasi')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetDestinationForm}
+                      className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold text-xs cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                )}
+              >
+                <form id="dest-drawer-form" onSubmit={handleAddOrUpdateDestination} className="space-y-3.5 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">NAMA DESTINASI *</label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Lembah Kopi Kucur"
+                      value={destName}
+                      onChange={e => setDestName(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">KATEGORI / TAG</label>
+                      <select
+                        value={destTag}
+                        onChange={e => setDestTag(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      >
+                        <option value="Alam & Fotografi">Alam &amp; Fotografi</option>
+                        <option value="Edukasi Tani">Edukasi Tani</option>
+                        <option value="Pasca-Panen">Pasca-Panen</option>
+                        <option value="Budaya & Belanja">Budaya &amp; Belanja</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">ELEVASI (MDPL)</label>
+                      <input
+                        type="text"
+                        placeholder="1100 MDPL"
+                        value={destElevation}
+                        onChange={e => setDestElevation(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">HARGA TIKET</label>
+                      <input
+                        type="text"
+                        placeholder="Rp 15.000 / orang"
+                        value={destPrice}
+                        onChange={e => setDestPrice(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">JAM OPERASIONAL</label>
+                      <input
+                        type="text"
+                        placeholder="08:00 - 17:00 WIB"
+                        value={destHours}
+                        onChange={e => setDestHours(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">FOTO DESTINASI (MAKS 5 MB / FOTO)</label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      id="dest-file-input"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const files = Array.from(e.target.files || []);
+                        if (files.length === 0) return;
+                        const uploaded = [];
+                        for (const file of files) {
+                          const url = await uploadAdminFile(file);
+                          if (url) uploaded.push(url);
+                        }
+                        if (uploaded.length > 0) {
+                          setDestImages((prev) => {
+                            const next = [...prev, ...uploaded];
+                            setDestImg(next[0]);
+                            return next;
+                          });
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                    <label
+                      htmlFor="dest-file-input"
+                      className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900 hover:border-primary border border-dashed border-slate-300 dark:border-slate-700 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-primary text-base">cloud_upload</span>
+                      <span>{uploadingFile ? 'Mengunggah foto...' : (destImages.length > 0 ? 'Tambah Foto Lagi' : 'Unggah Foto (.jpg / .png)')}</span>
+                    </label>
+
+                    {destImages.length > 0 && (
+                      <div className="mt-2.5 grid grid-cols-3 gap-2">
+                        {destImages.map((url, idx) => (
+                          <div key={`${url}-${idx}`} className="relative h-24 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 group">
+                            <img
+                              src={resolveServerUrl(url)}
+                              onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = DEST_DEFAULT_IMG; }}
+                              alt={`Foto ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                            {idx === 0 ? (
+                              <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-primary text-slate-900 text-[9px] font-extrabold">
+                                Sampul
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDestImages((prev) => {
+                                    const picked = prev[idx];
+                                    const next = [picked, ...prev.filter((_, i) => i !== idx)];
+                                    setDestImg(next[0]);
+                                    return next;
+                                  });
+                                }}
+                                className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-900/80 text-white text-[9px] font-bold cursor-pointer"
+                              >
+                                Jadikan Sampul
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDestImages((prev) => {
+                                  const next = prev.filter((_, i) => i !== idx);
+                                  setDestImg(next[0] || DEST_DEFAULT_IMG);
+                                  return next;
+                                });
+                              }}
+                              className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center cursor-pointer"
+                              title="Hapus foto"
+                            >
+                              <span className="material-symbols-outlined text-xs">close</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">NAMA PEMANDU</label>
+                      <input
+                        type="text"
+                        placeholder="Contoh: Pak Slamet"
+                        value={destGuideName}
+                        onChange={e => setDestGuideName(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">WHATSAPP PEMANDU</label>
+                      <input
+                        type="tel"
+                        placeholder="0812xxxxxxx"
+                        value={destGuidePhone}
+                        onChange={e => setDestGuidePhone(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">HIGHLIGHTS (DIPISAH KOMA)</label>
+                    <input
+                      type="text"
+                      placeholder="Spot Foto, Udara Segar, Parkir"
+                      value={destHighlights}
+                      onChange={e => setDestHighlights(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">DESKRIPSI DESTINASI *</label>
+                    <textarea
+                      rows={4}
+                      placeholder="Tulis deskripsi destinasi wisata..."
+                      value={destDesc}
+                      onChange={e => setDestDesc(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      required
+                    />
+                  </div>
+                </form>
+              </SideDrawer>
+
+              {/* Bookings & SOS side by side */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* PEMESANAN PEMANDU WISATA */}
-              <div className="lg:col-span-6 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
+              <div className="bg-white dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">PEMESANAN PEMANDU</span>
@@ -2271,7 +2690,7 @@ export default function DashboardView({
               </div>
 
               {/* SINYAL DARURAT SOS */}
-              <div className="lg:col-span-6 bg-white dark:bg-slate-950 border border-rose-500/20 rounded-2xl p-6 shadow-sm space-y-4">
+              <div className="bg-white dark:bg-slate-950 border border-rose-500/20 rounded-2xl p-6 shadow-sm space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="text-[10px] font-extrabold text-rose-400 uppercase tracking-widest">DARURAT SOS</span>
@@ -2326,283 +2745,550 @@ export default function DashboardView({
                   })}
                 </div>
               </div>
+              </div>
             </div>
           )}
 
           {/* 2. E-RESOURCE MANAGEMENT TAB */}
           {activeTab === 'eresource' && (
-            <div className="p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Form Input */}
-              <div className="lg:col-span-5 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">FORM INFORMASI</span>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Tambah Informasi Desa</h3>
-                  </div>
-                  <span className="material-symbols-outlined text-primary">upload_file</span>
-                </div>
+            <div className="p-6 sm:p-8 space-y-5">
+              {/* Sub-tabs */}
+              <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEresourceSubTab('info')}
+                  className={`px-4 py-2.5 text-xs font-extrabold border-b-2 transition-colors cursor-pointer ${
+                    eresourceSubTab === 'info'
+                      ? 'border-primary text-slate-900 dark:text-white'
+                      : 'border-transparent text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Informasi &amp; Dokumen ({eresources.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEresourceSubTab('reviews')}
+                  className={`px-4 py-2.5 text-xs font-extrabold border-b-2 transition-colors cursor-pointer ${
+                    eresourceSubTab === 'reviews'
+                      ? 'border-primary text-slate-900 dark:text-white'
+                      : 'border-transparent text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Moderasi Ulasan ({allReviews.length})
+                </button>
+              </div>
 
-                <form onSubmit={handleAddEResource} className="space-y-4">
+              {eresourceSubTab === 'info' ? (
+                <div className="bg-white dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-5">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                      <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">DAFTAR INFORMASI</span>
+                      <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">
+                        Daftar E-Resource <span className="text-xs font-bold text-slate-400 ml-1">({filteredEResources.length})</span>
+                      </h3>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="relative">
+                        <span className="material-symbols-outlined text-slate-400 text-base absolute left-3 top-1/2 -translate-y-1/2">search</span>
+                        <input
+                          type="text"
+                          placeholder="Cari judul / isi..."
+                          value={eresourceSearch}
+                          onChange={(e) => { setEresourceSearch(e.target.value); setEresourcePage(1); }}
+                          className="pl-9 pr-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold w-48 focus:outline-none focus:border-primary"
+                        />
+                      </div>
+                      <select
+                        value={eresourceTypeFilter}
+                        onChange={(e) => { setEresourceTypeFilter(e.target.value); setEresourcePage(1); }}
+                        className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold"
+                      >
+                        <option value="ALL">Semua Tipe</option>
+                        <option value="TEXT">Teks</option>
+                        <option value="PDF">PDF</option>
+                        <option value="VIDEO">Video</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => { resetEResourceForm(); setShowEresourceDrawer(true); }}
+                        className="px-4 py-2 bg-primary hover:bg-primary/90 text-slate-900 font-extrabold text-xs rounded-xl shadow-sm flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-base">add</span>
+                        <span>Tambah Informasi</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {eresourcePagination.rows.length === 0 ? (
+                    <div className="py-12 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-400">
+                      Belum ada informasi yang cocok dengan filter.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {eresourcePagination.rows.map((item) => {
+                        const type = String(item.type || 'TEXT').toUpperCase();
+                        const status = String(item.status || 'AKTIF').toUpperCase();
+                        const isActive = status === 'AKTIF';
+                        return (
+                          <div key={item.id} className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 flex flex-col gap-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                  type === 'VIDEO' ? 'bg-violet-500/10 text-violet-500' :
+                                  type === 'PDF' ? 'bg-rose-500/10 text-rose-500' : 'bg-emerald-500/10 text-emerald-500'
+                                }`}>
+                                  <span className="material-symbols-outlined text-lg">
+                                    {type === 'VIDEO' ? 'play_circle' : type === 'PDF' ? 'picture_as_pdf' : 'description'}
+                                  </span>
+                                </div>
+                                <div className="min-w-0">
+                                  <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">{item.title}</h4>
+                                  <p className="text-[10px] text-slate-400 font-semibold">
+                                    {item.created_at ? new Date(item.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Baru'}
+                                  </p>
+                                </div>
+                              </div>
+                              <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold shrink-0 ${
+                                isActive ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                              }`}>
+                                {isActive ? 'AKTIF' : 'NONAKTIF'}
+                              </span>
+                            </div>
+
+                            <p className="text-[11px] text-slate-500 line-clamp-2 flex-1">
+                              {item.content || (item.attachment_url ? item.attachment_url : 'Tanpa deskripsi tambahan.')}
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewResource(item)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-sm">visibility</span>
+                                <span>Preview</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditEResource(item)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-sm">edit</span>
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEResourceStatus(item)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-[11px] cursor-pointer"
+                              >
+                                {isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteEResource(item.id)}
+                                className="ml-auto px-2 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                                title="Hapus"
+                              >
+                                <span className="material-symbols-outlined text-sm">delete</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <Pagination
+                    page={eresourcePagination.safePage}
+                    pageCount={eresourcePagination.pageCount}
+                    total={filteredEResources.length}
+                    pageSize={ERESOURCE_PAGE_SIZE}
+                    onPageChange={setEresourcePage}
+                    itemLabel="e-resource"
+                    plain
+                    className="pt-3 border-t border-slate-100 dark:border-slate-800"
+                  />
+                </div>
+              ) : (
+                <div className="bg-white dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
+                    <div>
+                      <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">MODERASI ULASAN</span>
+                      <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Filter &amp; Persetujuan Ulasan Pengunjung</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">Pilih ulasan pengunjung yang diizinkan tampil di portal publik.</p>
+                    </div>
+                    <span className="material-symbols-outlined text-primary text-2xl">verified_user</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {reviewPagination.rows.map((rev) => (
+                      <div key={rev.id} className="p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 flex flex-col justify-between space-y-3">
+                        <div>
+                          <div className="flex justify-between items-start gap-2">
+                            <div>
+                              <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">{rev.visitor_name}</h4>
+                              <p className="text-[10px] text-slate-400 font-medium">{rev.visited_location || 'Kebun Kopi'}</p>
+                            </div>
+                            <div className="flex text-amber-400 shrink-0">
+                              {Array.from({ length: rev.rating || 5 }).map((_, rIdx) => (
+                                <span key={rIdx} className="material-symbols-outlined text-xs">star</span>
+                              ))}
+                            </div>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 italic mt-2 line-clamp-3">"{rev.comment}"</p>
+                        </div>
+
+                        <div className="pt-3 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between gap-2">
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold ${rev.is_approved ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-500'}`}>
+                            {rev.is_approved ? 'TAMPIL PUBLIK' : 'DISEMBUNYIKAN'}
+                          </span>
+
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleApproveReviewDB(rev.id)}
+                              className={`px-2.5 py-1 rounded-lg font-bold text-[10px] border cursor-pointer ${
+                                rev.is_approved
+                                  ? 'border-amber-300 text-amber-600 hover:bg-amber-50'
+                                  : 'border-emerald-300 text-emerald-600 hover:bg-emerald-50'
+                              }`}
+                            >
+                              {rev.is_approved ? 'Sembunyikan' : 'Tampilkan'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteReviewDB(rev.id)}
+                              className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 cursor-pointer"
+                              title="Hapus ulasan"
+                            >
+                              <span className="material-symbols-outlined text-xs">delete</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <Pagination
+                    page={reviewPagination.safePage}
+                    pageCount={reviewPagination.pageCount}
+                    total={allReviews.length}
+                    pageSize={REVIEW_PAGE_SIZE}
+                    onPageChange={setReviewPage}
+                    itemLabel="ulasan"
+                    plain
+                    className="pt-3 border-t border-slate-100 dark:border-slate-800"
+                  />
+                </div>
+              )}
+
+              {/* Slide-over Drawer: Tambah / Edit E-Resource */}
+              <SideDrawer
+                open={showEresourceDrawer}
+                onClose={() => { setShowEresourceDrawer(false); resetEResourceForm(); }}
+                eyebrow={editingEresourceId ? 'EDIT INFORMASI DESA' : 'TAMBAH INFORMASI DESA'}
+                title={editingEresourceId ? 'Ubah E-Resource' : 'Tambah E-Resource Baru'}
+                footer={(
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      form="eresource-drawer-form"
+                      disabled={uploadingFile}
+                      className="flex-1 bg-primary hover:bg-primary/90 disabled:opacity-60 text-slate-900 font-extrabold py-2.5 rounded-xl text-xs cursor-pointer"
+                    >
+                      {uploadingFile ? 'Mengunggah berkas...' : (editingEresourceId ? 'Simpan Perubahan' : 'Simpan Informasi')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetEResourceForm}
+                      className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold text-xs cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                )}
+              >
+                <form id="eresource-drawer-form" onSubmit={handleSaveEResource} className="space-y-4 text-xs">
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">JUDUL</label>
-                    <input 
-                      type="text" 
-                      placeholder="Contoh: Jadwal Pasar Minggu, Pengumuman, dll"
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">JUDUL *</label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Jadwal Pasar Minggu, Panduan Panen, dll"
                       value={eTitle}
                       onChange={(e) => setETitle(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
                       required
                     />
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">TIPE</label>
-                      <select 
-                        value={eType} 
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">TIPE KONTEN</label>
+                      <select
+                        value={eType}
                         onChange={(e) => setEType(e.target.value)}
-                        className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold"
+                        className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
                       >
-                        <option value="Text">Text</option>
-                        <option value="Video">Video</option>
-                        <option value="PDF">PDF</option>
+                        <option value="TEXT">Teks / Pengumuman</option>
+                        <option value="PDF">Dokumen PDF</option>
+                        <option value="VIDEO">Video</option>
                       </select>
                     </div>
-
                     <div>
                       <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">STATUS</label>
-                      <select 
-                        value={eStatus} 
+                      <select
+                        value={eStatus}
                         onChange={(e) => setEStatus(e.target.value)}
-                        className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold"
+                        className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
                       >
-                        <option value="Aktif">Aktif</option>
-                        <option value="Nonaktif">Nonaktif</option>
+                        <option value="AKTIF">Aktif (Tampil Publik)</option>
+                        <option value="NONAKTIF">Nonaktif (Draft)</option>
                       </select>
                     </div>
                   </div>
 
+                  {eType === 'PDF' && (
+                    <div className="space-y-2">
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">BERKAS PDF (MAKS 5 MB)</label>
+                      <input
+                        type="file"
+                        accept="application/pdf"
+                        id="eresource-pdf-input"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const url = await uploadAdminFile(e.target.files?.[0]);
+                          if (url) setEAttachmentUrl(url);
+                          e.target.value = '';
+                        }}
+                      />
+                      <label
+                        htmlFor="eresource-pdf-input"
+                        className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900 hover:border-primary border border-dashed border-slate-300 dark:border-slate-700 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-rose-500 text-base">upload_file</span>
+                        <span>{uploadingFile ? 'Mengunggah PDF...' : 'Unggah File PDF'}</span>
+                      </label>
+                      <input
+                        type="url"
+                        placeholder="...atau tempel URL PDF eksternal"
+                        value={eAttachmentUrl}
+                        onChange={(e) => setEAttachmentUrl(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                    </div>
+                  )}
+
+                  {eType === 'VIDEO' && (
+                    <div className="space-y-2">
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">URL VIDEO (YOUTUBE / MP4)</label>
+                      <input
+                        type="url"
+                        placeholder="https://youtube.com/watch?v=... atau link MP4"
+                        value={eAttachmentUrl}
+                        onChange={(e) => setEAttachmentUrl(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm"
+                        id="eresource-video-input"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const url = await uploadAdminFile(e.target.files?.[0]);
+                          if (url) setEAttachmentUrl(url);
+                          e.target.value = '';
+                        }}
+                      />
+                      <label
+                        htmlFor="eresource-video-input"
+                        className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 hover:border-primary border border-dashed border-slate-300 dark:border-slate-700 rounded-xl font-bold text-[11px] flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-violet-500 text-base">video_file</span>
+                        <span>{uploadingFile ? 'Mengunggah video...' : 'Atau unggah MP4/WebM (maks 5 MB)'}</span>
+                      </label>
+                      {getYouTubeEmbedUrl(eAttachmentUrl) && (
+                        <iframe
+                          src={getYouTubeEmbedUrl(eAttachmentUrl)}
+                          title="Preview Video"
+                          className="w-full aspect-video rounded-xl border border-slate-200 dark:border-slate-800"
+                          allowFullScreen
+                        />
+                      )}
+                    </div>
+                  )}
+
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">ISI TEXT</label>
-                    <textarea 
-                      rows={4}
-                      placeholder="Tulis informasi umum desa..."
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                      {eType === 'TEXT' ? 'ISI INFORMASI *' : 'DESKRIPSI / RINGKASAN'}
+                    </label>
+                    <textarea
+                      rows={eType === 'TEXT' ? 6 : 4}
+                      placeholder={eType === 'TEXT' ? 'Tulis informasi umum desa...' : 'Ringkasan singkat isi dokumen / video...'}
                       value={eContent}
                       onChange={(e) => setEContent(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold"
+                      required={eType === 'TEXT'}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
                     />
                   </div>
-
-                  <div className="flex gap-2 pt-2">
-                    <button type="submit" className="flex-1 bg-primary text-slate-900 font-extrabold py-3 rounded-xl text-xs shadow-md shadow-primary/20 hover:bg-primary/90 transition-all">
-                      Simpan Informasi
-                    </button>
-                    <button type="button" onClick={() => { setETitle(''); setEContent(''); }} className="px-4 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold py-3 rounded-xl text-xs">
-                      Reset
-                    </button>
-                  </div>
                 </form>
-              </div>
+              </SideDrawer>
 
-              {/* List */}
-              <div className="lg:col-span-7 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">DAFTAR INFORMASI</span>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Daftar E-Resource</h3>
-                  </div>
-                  <span className="text-xs font-extrabold text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">{eresources.length} Items</span>
-                </div>
-
-                <div className="space-y-3">
-                  {eresourcePagination.rows.map((item) => (
-                    <div key={item.id} className="p-4 rounded-xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center font-bold">
-                            <span className="material-symbols-outlined text-sm">
-                              {item.type === 'VIDEO' ? 'play_circle' : item.type === 'PDF' ? 'picture_as_pdf' : 'description'}
-                            </span>
-                          </div>
-                          <div>
-                            <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{item.title}</h4>
-                            <p className="text-[10px] text-slate-400 font-medium">
-                              {item.created_at ? new Date(item.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '08 Jun 2026'}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded text-[9px] font-extrabold bg-blue-500/10 text-blue-500">{item.type || 'TEXT'}</span>
-                          <span className={`px-2 py-0.5 rounded text-[9px] font-extrabold ${item.status === 'AKTIF' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-slate-500/10 text-slate-400'}`}>
-                            {item.status || 'AKTIF'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex gap-2 text-xs">
-                        <button onClick={() => alert(`Content Preview: ${item.content || item.title}`)} className="px-3 py-1 bg-slate-200 dark:bg-slate-800 rounded-lg text-slate-700 dark:text-slate-300 font-bold text-[11px]">Preview</button>
-                        <button onClick={() => handleToggleEResourceStatus(item)} className="px-3 py-1 bg-primary text-slate-900 rounded-lg font-bold text-[11px]">Status</button>
-                        <button onClick={() => handleDeleteEResource(item.id)} className="px-3 py-1 bg-slate-900 dark:bg-slate-800 text-white rounded-lg font-bold text-[11px]">Hapus</button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <Pagination
-                  page={eresourcePagination.safePage}
-                  pageCount={eresourcePagination.pageCount}
-                  total={eresources.length}
-                  pageSize={ERESOURCE_PAGE_SIZE}
-                  onPageChange={setEresourcePage}
-                  itemLabel="e-resource"
-                  plain
-                  className="pt-3 border-t border-slate-100 dark:border-slate-800"
-                />
-              </div>
-
-              {/* Review Moderation Card (Filter & Approvals for Public Portal) */}
-              <div className="lg:col-span-12 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
-                  <div>
-                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">MODERASI ULASAN</span>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Filter & Persetujuan Ulasan Pengunjung Publik</h3>
-                    <p className="text-xs text-slate-500 mt-0.5">Pilih ulasan pengunjung mana yang diizinkan untuk tampil di portal depan publik.</p>
-                  </div>
-                  <span className="material-symbols-outlined text-primary text-2xl">verified_user</span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {reviewPagination.rows.map((rev) => (
-                    <div key={rev.id} className="p-4 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 flex flex-col justify-between space-y-3">
+              {/* Preview Modal (replaces browser alert) */}
+              {previewResource && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                  <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-[2px]" onClick={() => setPreviewResource(null)} />
+                  <div className="relative bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
                       <div>
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">{rev.visitor_name}</h4>
-                            <p className="text-[10px] text-slate-400 font-medium">{rev.visited_location || 'Kebun Kopi'}</p>
-                          </div>
-                          <div className="flex text-amber-400">
-                            {Array.from({ length: rev.rating || 5 }).map((_, rIdx) => (
-                              <span key={rIdx} className="material-symbols-outlined text-xs">star</span>
-                            ))}
-                          </div>
-                        </div>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 italic mt-2 line-clamp-3">"{rev.comment}"</p>
-                      </div>
-
-                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                        <span className={`px-2 py-0.5 rounded text-[9px] font-extrabold ${rev.is_approved ? 'bg-emerald-500/10 text-emerald-500' : 'bg-rose-500/10 text-rose-500'}`}>
-                          {rev.is_approved ? 'TAMPIL PUBLIK' : 'DISEMBUNYIKAN'}
+                        <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">
+                          PREVIEW {String(previewResource.type || 'TEXT').toUpperCase()}
                         </span>
-
-                        <div className="flex gap-1.5">
-                          <button 
-                            onClick={() => handleToggleApproveReviewDB(rev.id)} 
-                            className={`px-3 py-1 rounded-lg font-extrabold text-[10px] ${rev.is_approved ? 'bg-amber-500/20 text-amber-600' : 'bg-primary text-slate-900'}`}
-                          >
-                            {rev.is_approved ? 'Sembunyikan' : 'Tampilkan di Depan'}
-                          </button>
-                          <button 
-                            onClick={() => handleDeleteReviewDB(rev.id)} 
-                            className="px-2.5 py-1 bg-slate-900 text-white rounded-lg font-bold text-[10px]"
-                          >
-                            Hapus
-                          </button>
-                        </div>
+                        <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">{previewResource.title}</h3>
                       </div>
+                      <button type="button" onClick={() => setPreviewResource(null)} className="text-slate-400 hover:text-slate-900 dark:hover:text-white">
+                        <span className="material-symbols-outlined">close</span>
+                      </button>
                     </div>
-                  ))}
+                    <div className="space-y-3 text-xs max-h-80 overflow-y-auto">
+                      {previewResource.attachment_url && String(previewResource.type || '').toUpperCase() === 'VIDEO' && (
+                        getYouTubeEmbedUrl(previewResource.attachment_url) ? (
+                          <iframe
+                            src={getYouTubeEmbedUrl(previewResource.attachment_url)}
+                            title={previewResource.title}
+                            className="w-full aspect-video rounded-xl border border-slate-200 dark:border-slate-800"
+                            allowFullScreen
+                          />
+                        ) : (
+                          <video src={resolveServerUrl(previewResource.attachment_url)} controls className="w-full rounded-xl max-h-56 bg-black" />
+                        )
+                      )}
+                      {previewResource.attachment_url && String(previewResource.type || '').toUpperCase() === 'PDF' && (
+                        <a
+                          href={resolveServerUrl(previewResource.attachment_url)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-slate-800 dark:text-white hover:border-primary"
+                        >
+                          <span className="material-symbols-outlined text-rose-500">picture_as_pdf</span>
+                          <span className="flex-1 truncate">Buka Dokumen PDF</span>
+                          <span className="material-symbols-outlined text-base text-slate-400">open_in_new</span>
+                        </a>
+                      )}
+                      <p className="whitespace-pre-line text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {previewResource.content || 'Tidak ada teks tambahan.'}
+                      </p>
+                    </div>
+                    <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewResource(null)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs cursor-pointer"
+                      >
+                        Tutup
+                      </button>
+                    </div>
+                  </div>
                 </div>
-
-                <Pagination
-                  page={reviewPagination.safePage}
-                  pageCount={reviewPagination.pageCount}
-                  total={allReviews.length}
-                  pageSize={REVIEW_PAGE_SIZE}
-                  onPageChange={setReviewPage}
-                  itemLabel="ulasan"
-                  plain
-                  className="pt-3 border-t border-slate-100 dark:border-slate-800"
-                />
-              </div>
+              )}
             </div>
           )}
 
           {/* 4. KELOLA EDUKASI TAB */}
           {activeTab === 'education' && (
-            <div className="p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Form Input */}
-              <div className="lg:col-span-5 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">FORM MODUL</span>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Tambah/Ubah Modul</h3>
-                  </div>
-                  <span className="material-symbols-outlined text-primary">edit_note</span>
-                </div>
-
-                <form onSubmit={handleAddEducationModule} className="space-y-3 text-xs">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">KODE MODUL</label>
-                    <input type="text" placeholder="contoh: kopi, tani, jeruk" value={eduSlug} onChange={e => setEduSlug(e.target.value)} className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">JUDUL MODUL</label>
-                    <input type="text" placeholder="Contoh: Pengetahuan Kopi" value={eduTitle} onChange={e => setEduTitle(e.target.value)} className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" required />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">KATEGORI</label>
-                      <input type="text" placeholder="Contoh: Sejarah & Asal" value={eduCategory} onChange={e => setEduCategory(e.target.value)} className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">SUB-INFO / META</label>
-                      <input type="text" placeholder="Contoh: 12 Modul" value={eduSubInfo} onChange={e => setEduSubInfo(e.target.value)} className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">RINGKASAN DESKRIPSI</label>
-                    <textarea rows={3} placeholder="Tulis deskripsi singkat..." value={eduDesc} onChange={e => setEduDesc(e.target.value)} className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold" />
-                  </div>
-                  <button type="submit" className="w-full bg-primary text-slate-900 font-extrabold py-3 rounded-xl shadow-md shadow-primary/20 hover:bg-primary/90 transition-all">
-                    Simpan Modul
-                  </button>
-                </form>
-              </div>
-
-              {/* Module Cards List */}
-              <div className="lg:col-span-7 bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
+            <div className="p-6 sm:p-8 space-y-5">
+              <div className="bg-white dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-5">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div>
                     <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">DAFTAR MODUL</span>
-                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Katalog Modul Aktif</h3>
+                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">
+                      Katalog Modul Aktif <span className="text-xs font-bold text-slate-400 ml-1">({filteredEduModules.length})</span>
+                    </h3>
                   </div>
-                  <span className="text-xs font-extrabold text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">{eduModules.length} Modul</span>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-slate-400 text-base absolute left-3 top-1/2 -translate-y-1/2">search</span>
+                      <input
+                        type="text"
+                        placeholder="Cari modul edukasi..."
+                        value={eduSearch}
+                        onChange={(e) => { setEduSearch(e.target.value); setEduModulePage(1); }}
+                        className="pl-9 pr-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold w-48 focus:outline-none focus:border-primary"
+                      />
+                    </div>
+                    <select
+                      value={eduCategoryFilter}
+                      onChange={(e) => { setEduCategoryFilter(e.target.value); setEduModulePage(1); }}
+                      className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold"
+                    >
+                      <option value="ALL">Semua Kategori</option>
+                      {eduCategories.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => { resetEduForm(); setShowEduDrawer(true); }}
+                      className="px-4 py-2 bg-primary hover:bg-primary/90 text-slate-900 font-extrabold text-xs rounded-xl shadow-sm flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-base">add</span>
+                      <span>Tambah Modul</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="space-y-3">
-                  {eduModulePagination.rows.map(mod => (
-                    <div key={mod.id} className="p-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 flex items-center gap-4">
-                      <img src={mod.image_url || 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?w=300'} alt={mod.title} className="w-16 h-16 rounded-xl object-cover shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">{mod.title}</h4>
-                          <span className="px-2 py-0.5 rounded text-[9px] font-extrabold bg-primary/10 text-primary">{mod.category || 'KOPI'}</span>
+                {eduModulePagination.rows.length === 0 ? (
+                  <div className="py-12 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-400">
+                    Tidak ada modul yang cocok dengan filter.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {eduModulePagination.rows.map((mod) => (
+                      <div key={mod.id} className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 overflow-hidden flex flex-col">
+                        <div className="relative h-32 bg-slate-200 dark:bg-slate-800">
+                          <img
+                            src={resolveServerUrl(mod.image_url) || EDU_DEFAULT_IMG}
+                            onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = EDU_DEFAULT_IMG; }}
+                            alt={mod.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold bg-slate-900/80 text-white">
+                            {String(mod.category || 'KOPI').toUpperCase()}
+                          </span>
                         </div>
-                        <p className="text-[11px] text-slate-400 font-medium truncate">{mod.sub_info || '12 Modul'}</p>
-                        <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{mod.description}</p>
+                        <div className="p-4 flex-1 flex flex-col gap-1.5">
+                          <h4 className="text-sm font-extrabold text-slate-900 dark:text-white line-clamp-1">{mod.title}</h4>
+                          <p className="text-[11px] font-semibold text-slate-400">{mod.sub_info || '12 Modul'}</p>
+                          <p className="text-[11px] text-slate-500 line-clamp-2 flex-1">{mod.description}</p>
+                          <div className="flex items-center gap-2 pt-2.5 mt-1 border-t border-slate-200/60 dark:border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => openEditEduModule(mod)}
+                              className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-400 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-sm">edit</span>
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteEduModule(mod.id)}
+                              className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-sm">delete</span>
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex gap-2 shrink-0">
-                        <button onClick={() => handleDeleteEduModule(mod.id)} className="px-3 py-1 bg-slate-900 text-white rounded-lg font-extrabold text-[11px]">Hapus</button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
 
                 <Pagination
                   page={eduModulePagination.safePage}
                   pageCount={eduModulePagination.pageCount}
-                  total={eduModules.length}
+                  total={filteredEduModules.length}
                   pageSize={EDU_MODULE_PAGE_SIZE}
                   onPageChange={setEduModulePage}
                   itemLabel="modul"
@@ -2610,6 +3296,128 @@ export default function DashboardView({
                   className="pt-3 border-t border-slate-100 dark:border-slate-800"
                 />
               </div>
+
+              {/* Slide-over Drawer: Tambah / Edit Modul Edukasi */}
+              <SideDrawer
+                open={showEduDrawer}
+                onClose={() => { setShowEduDrawer(false); resetEduForm(); }}
+                eyebrow={editingEduId ? 'EDIT MODUL EDUKASI' : 'TAMBAH MODUL EDUKASI'}
+                title={editingEduId ? 'Ubah Modul Edukasi' : 'Tambah Modul Baru'}
+                footer={(
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      form="edu-drawer-form"
+                      disabled={uploadingFile}
+                      className="flex-1 bg-primary hover:bg-primary/90 disabled:opacity-60 text-slate-900 font-extrabold py-2.5 rounded-xl text-xs cursor-pointer"
+                    >
+                      {uploadingFile ? 'Mengunggah cover...' : (editingEduId ? 'Simpan Perubahan' : 'Simpan Modul')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetEduForm}
+                      className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold text-xs cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                )}
+              >
+                <form id="edu-drawer-form" onSubmit={handleSaveEducationModule} className="space-y-4 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">JUDUL MODUL *</label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Pengetahuan Kopi"
+                      value={eduTitle}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEduTitle(val);
+                        if (!eduSlugEdited) setEduSlug(toSlug(val));
+                      }}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      required
+                    />
+                    <p className="text-[10px] text-slate-400 mt-1">Kode URL otomatis: <span className="font-mono font-bold text-slate-500">{eduSlug || toSlug(eduTitle) || 'otomatis'}</span></p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">KATEGORI</label>
+                      <input
+                        list="edu-category-presets"
+                        placeholder="KOPI"
+                        value={eduCategory}
+                        onChange={(e) => setEduCategory(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                      <datalist id="edu-category-presets">
+                        {EDU_CATEGORY_PRESETS.map((preset) => (
+                          <option key={preset} value={preset} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">SUB-INFO / META</label>
+                      <input
+                        type="text"
+                        placeholder="Contoh: 12 Modul"
+                        value={eduSubInfo}
+                        onChange={(e) => setEduSubInfo(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">GAMBAR COVER (MAKS 5 MB)</label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      id="edu-cover-input"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const url = await uploadAdminFile(e.target.files?.[0]);
+                        if (url) setEduImageUrl(url);
+                        e.target.value = '';
+                      }}
+                    />
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={resolveServerUrl(eduImageUrl) || EDU_DEFAULT_IMG}
+                        onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = EDU_DEFAULT_IMG; }}
+                        alt="Cover modul"
+                        className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                      <label
+                        htmlFor="edu-cover-input"
+                        className="flex-1 px-4 py-3 bg-slate-50 dark:bg-slate-900 hover:border-primary border border-dashed border-slate-300 dark:border-slate-700 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-primary text-base">cloud_upload</span>
+                        <span>{uploadingFile ? 'Mengunggah cover...' : 'Unggah Gambar Cover'}</span>
+                      </label>
+                    </div>
+                    <input
+                      type="url"
+                      placeholder="...atau tempel URL gambar cover (opsional)"
+                      value={eduImageUrl}
+                      onChange={(e) => setEduImageUrl(e.target.value)}
+                      className="w-full mt-2 px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">RINGKASAN DESKRIPSI</label>
+                    <textarea
+                      rows={4}
+                      placeholder="Tulis deskripsi singkat modul edukasi..."
+                      value={eduDesc}
+                      onChange={(e) => setEduDesc(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                    />
+                  </div>
+                </form>
+              </SideDrawer>
             </div>
           )}
 
@@ -2926,6 +3734,59 @@ export default function DashboardView({
                     Muat Ulang
                   </button>
                 </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-950 border border-primary/10 rounded-2xl p-6 shadow-sm space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">NOMOR PENTING</span>
+                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">Nomor Darurat &amp; Pemandu</h3>
+                  </div>
+                  <span className="material-symbols-outlined text-primary">contact_phone</span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Nomor ini dipakai tombol SOS dan tombol hubungi pemandu di portal publik. Gunakan format 08xx atau 62xx.
+                </p>
+
+                <form onSubmit={handleSaveVillageSettings} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">NOMOR WHATSAPP SOS / DARURAT</label>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="0812xxxxxxx"
+                      value={settingsForm.sos_phone}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, sos_phone: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">NOMOR WHATSAPP PEMANDU</label>
+                    <input
+                      type="tel"
+                      placeholder="0812xxxxxxx"
+                      value={settingsForm.guide_phone}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, guide_phone: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-semibold"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2 flex items-center justify-between gap-3 pt-1">
+                    <span className="text-[10px] text-slate-400 font-semibold">
+                      Terakhir diubah: {villageSettings?.updated_at
+                        ? new Date(villageSettings.updated_at).toLocaleString('id-ID')
+                        : 'belum pernah'}
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={settingsSaving}
+                      className="px-4 py-2 bg-primary text-slate-900 font-extrabold text-xs rounded-xl shadow-md shadow-primary/20 hover:bg-primary/90 transition-all disabled:opacity-60"
+                    >
+                      {settingsSaving ? 'Menyimpan...' : 'Simpan Nomor'}
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
           )}

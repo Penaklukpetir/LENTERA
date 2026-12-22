@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import Pagination from './Pagination';
-import { API_BASE_URL } from '../lib/api';
+import { API_BASE_URL, resolveServerUrl } from '../lib/api';
+
+const getYouTubeEmbedUrl = (url) => {
+  if (!url) return '';
+  const match = String(url).match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([a-zA-Z0-9_-]{11})/);
+  return match ? `https://www.youtube.com/embed/${match[1]}` : '';
+};
 
 const REVIEW_PAGE_SIZE = 6;
 const INFO_PAGE_SIZE = 6;
@@ -237,7 +243,7 @@ export default function EResourceView() {
                   <div className="flex items-center justify-between mb-3">
                     <div className="w-10 h-10 rounded-xl bg-primary/20 text-primary flex items-center justify-center font-bold">
                       <span className="material-symbols-outlined text-xl">
-                        {item.type === 'VIDEO' ? 'play_circle' : item.type === 'PDF' ? 'picture_as_pdf' : 'description'}
+                        {String(item.type || '').toUpperCase() === 'VIDEO' ? 'play_circle' : String(item.type || '').toUpperCase() === 'PDF' ? 'picture_as_pdf' : 'description'}
                       </span>
                     </div>
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-500/10 text-blue-500 uppercase tracking-wider">
@@ -351,12 +357,38 @@ export default function EResourceView() {
                 Tanggal: {selectedResource.created_at ? new Date(selectedResource.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' }) : 'Terbaru'}
               </p>
               
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 leading-relaxed space-y-2 max-h-60 overflow-y-auto">
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 leading-relaxed space-y-3 max-h-80 overflow-y-auto">
+                {selectedResource.attachment_url && String(selectedResource.type || '').toUpperCase() === 'VIDEO' && (() => {
+                  const embedUrl = getYouTubeEmbedUrl(selectedResource.attachment_url);
+                  const resolved = resolveServerUrl(selectedResource.attachment_url);
+                  return embedUrl ? (
+                    <iframe
+                      src={embedUrl}
+                      title={selectedResource.title}
+                      className="w-full aspect-video rounded-xl border border-slate-200 dark:border-slate-700"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <video src={resolved} controls className="w-full rounded-xl max-h-56 bg-black" />
+                  );
+                })()}
+                {selectedResource.attachment_url && String(selectedResource.type || '').toUpperCase() === 'PDF' && (
+                  <a
+                    href={resolveServerUrl(selectedResource.attachment_url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-2.5 p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold hover:border-primary transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-rose-500">picture_as_pdf</span>
+                    <span className="flex-1 truncate">Buka / Unduh Dokumen PDF</span>
+                    <span className="material-symbols-outlined text-base text-slate-400">open_in_new</span>
+                  </a>
+                )}
                 {selectedResource.content ? (
                   <p className="whitespace-pre-line">{selectedResource.content}</p>
-                ) : (
+                ) : !selectedResource.attachment_url ? (
                   <p className="italic text-slate-400">Pengumuman resmi dari pemerintah Desa Kucur mengenai kegiatan agrowisata dan perkebunan kopi.</p>
-                )}
+                ) : null}
               </div>
             </div>
 

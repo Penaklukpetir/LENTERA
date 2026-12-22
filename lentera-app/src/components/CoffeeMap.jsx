@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polygon, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
+import { publicPlotCode } from '../lib/publicPlot';
 
 // Basemap Layer Providers
 const BASEMAP_PROVIDERS = {
@@ -27,15 +28,16 @@ const BASEMAP_PROVIDERS = {
   }
 };
 
-// Premium SVG Map Pin Markers for LENTERA GIS
-const createCustomIcon = (type, status) => {
+// Cached SVG Map Pin Markers for LENTERA GIS (solid fill avoids duplicate gradient IDs & lag)
+const PLOT_ICON_CACHE = new Map();
+const getCustomIcon = (type, status) => {
+  const key = `${type || 'Lahan'}|${status || 'Sehat'}`;
+  if (PLOT_ICON_CACHE.has(key)) return PLOT_ICON_CACHE.get(key);
+
   const isWaspada = status === 'Waspada';
   const isArabica = (type || '').toLowerCase() === 'arabica';
-  
+
   const mainColor = isWaspada ? '#ef4444' : (isArabica ? '#10b981' : '#f59e0b');
-  const gradStart = isWaspada ? '#f87171' : (isArabica ? '#34d399' : '#fbbf24');
-  const gradEnd = isWaspada ? '#dc2626' : (isArabica ? '#059669' : '#d97706');
-  const glowColor = isWaspada ? 'rgba(239, 68, 68, 0.4)' : (isArabica ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.4)');
 
   const leafIconSvg = `<path fill="white" d="M17 8C8 10 5.5 16.5 3 22C3 15.5 8 10 17 8Z" opacity="0.95"/>
     <path fill="white" d="M12 3C6.5 3 2 7.5 2 13C2 17.5 5 21 9.5 22C8.5 19 9 15.5 12 13C15 10.5 19 9.5 22 9C21.5 5.5 17.5 3 12 3Z"/>`;
@@ -45,67 +47,52 @@ const createCustomIcon = (type, status) => {
   const iconContentSvg = isWaspada ? warningIconSvg : leafIconSvg;
 
   const html = `
-    <div style="position: relative; width: 38px; height: 48px; display: flex; align-items: center; justify-content: center; filter: drop-shadow(0 8px 16px ${glowColor}); cursor: pointer;">
+    <div style="position: relative; width: 38px; height: 48px; display: flex; align-items: center; justify-content: center; cursor: pointer;">
       <svg width="38" height="48" viewBox="0 0 38 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="pinGrad-${type}-${status}" x1="19" y1="0" x2="19" y2="44" gradientUnits="userSpaceOnUse">
-            <stop stop-color="${gradStart}"/>
-            <stop offset="1" stop-color="${gradEnd}"/>
-          </linearGradient>
-        </defs>
-        
-        ${isWaspada ? `<circle cx="19" cy="19" r="17" fill="none" stroke="${mainColor}" stroke-width="2.5" opacity="0.8">
-          <animate attributeName="r" values="17;24;17" dur="1.8s" repeatCount="indefinite"/>
-          <animate attributeName="opacity" values="0.8;0;0.8" dur="1.8s" repeatCount="indefinite"/>
-        </circle>` : ''}
-
-        <path d="M19 0C8.50659 0 0 8.50659 0 19C0 29.5 14 42.5 18.15 47.15C18.6 47.65 19.4 47.65 19.85 47.15C24 42.5 38 29.5 38 19C38 8.50659 29.4934 0 19 0Z" fill="url(#pinGrad-${type}-${status})" stroke="#FFFFFF" stroke-width="2.5"/>
-
-        <circle cx="19" cy="18" r="11" fill="rgba(255, 255, 255, 0.25)"/>
+        <path d="M19 0C8.50659 0 0 8.50659 0 19C0 29.5 14 42.5 18.15 47.15C18.6 47.65 19.4 47.65 19.85 47.15C24 42.5 38 29.5 38 19C38 8.50659 29.4934 0 19 0Z" fill="${mainColor}" stroke="#FFFFFF" stroke-width="2.5"/>
+        <circle cx="19" cy="18" r="11" fill="rgba(255, 255, 255, 0.22)"/>
       </svg>
-      
       <div style="position: absolute; top: 9px; left: 10px; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center;">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
           ${iconContentSvg}
         </svg>
       </div>
-
-      <div style="position: absolute; top: 48px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(8px); color: #ffffff; padding: 2px 7px; border-radius: 8px; font-size: 10px; font-weight: 800; letter-spacing: 0.5px; white-space: nowrap; border: 1px solid rgba(255,255,255,0.25); box-shadow: 0 4px 12px rgba(0,0,0,0.4); pointer-events: none;">
-        ${type || 'Lahan'} ${isWaspada ? '⚠️' : ''}
+      <div style="position: absolute; top: 48px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.92); color: #ffffff; padding: 2px 7px; border-radius: 8px; font-size: 10px; font-weight: 800; letter-spacing: 0.4px; white-space: nowrap; border: 1px solid rgba(255,255,255,0.22); box-shadow: 0 2px 6px rgba(0,0,0,0.35); pointer-events: none;">
+        ${type || 'Lahan'}${isWaspada ? ' ⚠️' : ''}
       </div>
     </div>
   `;
 
-  return L.divIcon({
+  const icon = L.divIcon({
     className: 'custom-leaflet-marker',
-    html: html,
+    html,
     iconSize: [38, 62],
     iconAnchor: [19, 48],
     popupAnchor: [0, -48]
   });
+  PLOT_ICON_CACHE.set(key, icon);
+  return icon;
 };
 
-// Pulse User Location Icon
-const createUserIcon = () => {
-  return L.divIcon({
-    className: 'user-location-icon',
-    html: `
-      <div style="position: relative; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;">
-        <div style="position: absolute; inset: -6px; background: rgba(56, 189, 248, 0.35); border-radius: 50%; animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
-        <div style="width: 28px; height: 28px; background: linear-gradient(135deg, #0ea5e9, #0284c7); border-radius: 50%; border: 3px solid #ffffff; box-shadow: 0 6px 16px rgba(14, 165, 233, 0.5); display: flex; align-items: center; justify-content: center; color: white;">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
-          </svg>
-        </div>
-        <div style="position: absolute; top: 34px; left: 50%; transform: translateX(-50%); background: #0284c7; color: white; padding: 2px 8px; border-radius: 10px; font-size: 9px; font-weight: 800; letter-spacing: 0.5px; white-space: nowrap; box-shadow: 0 4px 10px rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.3);">
-          ANDA DI SINI
-        </div>
+// Cached User Location Icon
+const USER_LOCATION_ICON = L.divIcon({
+  className: 'user-location-icon',
+  html: `
+    <div style="position: relative; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;">
+      <div style="position: absolute; inset: -6px; background: rgba(56, 189, 248, 0.35); border-radius: 50%; animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+      <div style="width: 28px; height: 28px; background: #0284c7; border-radius: 50%; border: 3px solid #ffffff; box-shadow: 0 3px 10px rgba(14, 165, 233, 0.45); display: flex; align-items: center; justify-content: center; color: white;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
+        </svg>
       </div>
-    `,
-    iconSize: [36, 56],
-    iconAnchor: [18, 18]
-  });
-};
+      <div style="position: absolute; top: 34px; left: 50%; transform: translateX(-50%); background: #0284c7; color: white; padding: 2px 8px; border-radius: 10px; font-size: 9px; font-weight: 800; letter-spacing: 0.5px; white-space: nowrap; box-shadow: 0 2px 6px rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.3);">
+        ANDA DI SINI
+      </div>
+    </div>
+  `,
+  iconSize: [36, 56],
+  iconAnchor: [18, 18]
+});
 
 // Official Administrative Boundary Coordinates Polygon for Desa Kucur, Kec. Dau, Kab. Malang
 // Berdasarkan Data Profil Resmi Desa:
@@ -132,23 +119,19 @@ const KUCUR_VILLAGE_BOUNDARY = [
   [-7.9090, 112.5020]
 ];
 
-// Badge Marker Icon for Desa Kucur Administrative Center
-const createVillageBadgeIcon = () => {
-  return L.divIcon({
-    className: 'village-badge-marker',
-    html: `
-      <div style="position: relative; display: flex; flex-direction: column; items-center; justify-content: center;">
-        <div style="background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(10px); color: white; padding: 6px 14px; border-radius: 30px; font-size: 11px; font-weight: 800; border: 2px solid #10b981; box-shadow: 0 10px 25px rgba(0,0,0,0.5); display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-          <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #10b981;"></span>
-          <span style="color: #10b981; font-weight: 900; letter-spacing: 1px;">WILAYAH DESA KUCUR</span>
-          <span style="color: #94a3b8; font-size: 10px;">(KEC. DAU)</span>
-        </div>
-      </div>
-    `,
-    iconSize: [220, 36],
-    iconAnchor: [110, 18]
-  });
-};
+// Cached Badge Marker Icon for Desa Kucur Administrative Center
+const VILLAGE_BADGE_ICON = L.divIcon({
+  className: 'village-badge-marker',
+  html: `
+    <div style="display: inline-flex; align-items: center; gap: 6px; width: max-content; transform: translate(-50%, -50%); background: rgba(15, 23, 42, 0.92); color: white; padding: 6px 14px; border-radius: 9999px; font-size: 11px; font-weight: 800; border: 2px solid #10b981; box-shadow: 0 4px 12px rgba(0,0,0,0.4); white-space: nowrap;">
+      <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #10b981; flex-shrink: 0;"></span>
+      <span style="color: #10b981; font-weight: 900; letter-spacing: 0.8px;">WILAYAH DESA KUCUR</span>
+      <span style="color: #94a3b8; font-size: 10px;">(KEC. DAU)</span>
+    </div>
+  `,
+  iconSize: [0, 0],
+  iconAnchor: [0, 0]
+});
 
 // Helper: Generate Spatial Polygon Bounds Around Lat/Lng
 const generateSpatialPolygon = (latInput, lngInput, areaSquareMeters) => {
@@ -178,7 +161,7 @@ function MapEventsHandler({ onMapClick, enabled, setMapCenterCoords }) {
         onMapClick(e.latlng);
       }
     },
-    move() {
+    moveend() {
       const center = map.getCenter();
       setMapCenterCoords({ lat: center.lat, lng: center.lng });
     }
@@ -192,45 +175,42 @@ function MapController({ triggerZoomIn, triggerZoomOut, triggerRecenter, center 
 
   useEffect(() => {
     if (triggerZoomIn > 0) map.zoomIn();
-  }, [triggerZoomIn]);
+  }, [triggerZoomIn, map]);
 
   useEffect(() => {
     if (triggerZoomOut > 0) map.zoomOut();
-  }, [triggerZoomOut]);
+  }, [triggerZoomOut, map]);
 
   useEffect(() => {
     if (triggerRecenter > 0) map.setView(center, 16);
-  }, [triggerRecenter, center]);
+  }, [triggerRecenter, center, map]);
 
   return null;
 }
 
-// Draggable / Real-time Pin Marker for New Plot Coordinate Registration
-const createNewPlotPinIcon = () => {
-  return L.divIcon({
-    className: 'new-plot-pin-icon',
-    html: `
-      <div style="position: relative; width: 42px; height: 52px; display: flex; align-items: center; justify-content: center; filter: drop-shadow(0 8px 18px rgba(14, 165, 233, 0.6)); cursor: move;">
-        <div style="position: absolute; inset: -4px; background: rgba(56, 189, 248, 0.4); border-radius: 50%; animation: ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
-        <svg width="42" height="52" viewBox="0 0 38 48" fill="none">
-          <path d="M19 0C8.5 0 0 8.5 0 19C0 29.5 14 42.5 18.15 47.15C18.6 47.65 19.4 47.65 19.85 47.15C24 42.5 38 29.5 38 19C38 8.5 29.5 0 19 0Z" fill="#0284c7" stroke="#ffffff" stroke-width="2.5"/>
-          <circle cx="19" cy="18" r="10" fill="#38bdf8"/>
+// Cached Draggable Pin Marker for New Plot Coordinate Registration
+const NEW_PLOT_PIN_ICON = L.divIcon({
+  className: 'new-plot-pin-icon',
+  html: `
+    <div style="position: relative; width: 42px; height: 52px; display: flex; align-items: center; justify-content: center; cursor: move;">
+      <div style="position: absolute; inset: -4px; background: rgba(56, 189, 248, 0.35); border-radius: 50%; animation: ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+      <svg width="42" height="52" viewBox="0 0 38 48" fill="none">
+        <path d="M19 0C8.5 0 0 8.5 0 19C0 29.5 14 42.5 18.15 47.15C18.6 47.65 19.4 47.65 19.85 47.15C24 42.5 38 29.5 38 19C38 8.5 29.5 0 19 0Z" fill="#0284c7" stroke="#ffffff" stroke-width="2.5"/>
+        <circle cx="19" cy="18" r="10" fill="#38bdf8"/>
+      </svg>
+      <div style="position: absolute; top: 10px; left: 12px; color: white;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
         </svg>
-        <div style="position: absolute; top: 10px; left: 12px; color: white;">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
-          </svg>
-        </div>
       </div>
-    `,
-    iconSize: [42, 52],
-    iconAnchor: [21, 52]
-  });
-};
+    </div>
+  `,
+  iconSize: [42, 52],
+  iconAnchor: [21, 52]
+});
 
 export default function CoffeeMap({ 
   filteredPlots, 
-  selectedPlot, 
   setSelectedPlot, 
   role, 
   handleMapClick, 
@@ -240,6 +220,7 @@ export default function CoffeeMap({
   onOpenAddPlot
 }) {
   const defaultCenter = [-7.9152, 112.5201];
+  const isStaff = role === 'admin' || role === 'village';
   const [mapCenterCoords, setMapCenterCoords] = useState({ lat: defaultCenter[0], lng: defaultCenter[1] });
   
   const [userLocation, setUserLocation] = useState(defaultCenter);
@@ -286,12 +267,97 @@ export default function CoffeeMap({
     );
   };
 
-  // Compute Spatial GIS Statistics
-  const totalLandArea = filteredPlots.reduce((acc, p) => acc + (parseFloat(p.land_area) || 0), 0);
-  const avgElevation = filteredPlots.length > 0 
-    ? Math.round(filteredPlots.reduce((acc, p) => acc + (parseFloat(p.elevation) || 0), 0) / filteredPlots.length) 
-    : 0;
-  const totalYield = filteredPlots.reduce((acc, p) => acc + (parseFloat(p.calibrated_yield ?? p.predicted_yield) || 0), 0);
+  // Compute Spatial GIS Statistics (memoized)
+  const { totalLandArea, avgElevation, totalYield, totalTrees } = useMemo(() => {
+    const area = filteredPlots.reduce((acc, p) => acc + (parseFloat(p.land_area) || 0), 0);
+    const elev = filteredPlots.length > 0
+      ? Math.round(filteredPlots.reduce((acc, p) => acc + (parseFloat(p.elevation) || 0), 0) / filteredPlots.length)
+      : 0;
+    const yld = filteredPlots.reduce((acc, p) => acc + (parseFloat(p.calibrated_yield ?? p.predicted_yield) || 0), 0);
+    const trees = filteredPlots.reduce((acc, p) => acc + (parseInt(p.tree_count) || 0), 0);
+    return { totalLandArea: area, avgElevation: elev, totalYield: yld, totalTrees: trees };
+  }, [filteredPlots]);
+
+  const polygonLayers = useMemo(() => (
+    filteredPlots.map((plot) => {
+      const isWaspada = plot.status === 'Waspada';
+      const isArabica = (plot.coffee_type || '').toLowerCase() === 'arabica';
+      const polygonCoords = generateSpatialPolygon(plot.lat, plot.lng, plot.land_area);
+      const fillColor = isWaspada ? '#ef4444' : (isArabica ? '#10b981' : '#f59e0b');
+      const strokeColor = isWaspada ? '#dc2626' : (isArabica ? '#059669' : '#d97706');
+
+      return (
+        <Polygon
+          key={`poly-${plot.id}`}
+          positions={polygonCoords}
+          pathOptions={{
+            color: strokeColor,
+            fillColor: fillColor,
+            fillOpacity: isWaspada ? 0.45 : 0.3,
+            weight: 2.5,
+            dashArray: isWaspada && showDiseaseZones ? '6, 6' : null
+          }}
+          eventHandlers={{
+            click: () => setSelectedPlot(plot)
+          }}
+        >
+          <Tooltip sticky permanent={false}>
+            <div style={{ fontFamily: 'Plus Jakarta Sans', fontSize: '11px', fontWeight: '700' }}>
+              {isStaff
+                ? `🏰 Poligon Lahan: ${plot.farmer_name} (${plot.land_area || 1200} m²)`
+                : `🏰 Poligon Lahan: ${publicPlotCode(plot)} • ${plot.coffee_type}`}
+            </div>
+          </Tooltip>
+        </Polygon>
+      );
+    })
+  ), [filteredPlots, isStaff, showDiseaseZones, setSelectedPlot]);
+
+  const markerLayers = useMemo(() => (
+    filteredPlots.map((plot) => (
+      <Marker
+        key={plot.id}
+        position={[plot.lat, plot.lng]}
+        icon={getCustomIcon(plot.coffee_type, plot.status)}
+        eventHandlers={{
+          click: () => {
+            setSelectedPlot(plot);
+          },
+        }}
+      >
+        <Popup>
+          <div style={{ fontFamily: 'Plus Jakarta Sans', padding: '2px' }}>
+            <h4 style={{ margin: '0 0 4px 0', fontSize: '13px', fontWeight: '800', color: '#0f172a' }}>
+              {isStaff ? plot.farmer_name : publicPlotCode(plot)}
+            </h4>
+            <p style={{ margin: '0 0 2px 0', fontSize: '11px', color: '#64748b' }}>
+              Varietas: <strong>{plot.coffee_type}</strong>
+            </p>
+            {isStaff && (
+              <p style={{ margin: '0 0 2px 0', fontSize: '11px', color: '#64748b' }}>
+                Luas Poligon: <strong>{plot.land_area || 1200} m²</strong>
+              </p>
+            )}
+            <p style={{ margin: '0 0 2px 0', fontSize: '11px', color: '#64748b' }}>
+              Ketinggian: <strong>{plot.elevation} MDPL</strong>
+            </p>
+            {isStaff ? (
+              <p style={{ margin: 0, fontSize: '11px', color: '#64748b' }}>
+                Perkiraan panen: <strong style={{ color: '#10b981' }}>{plot.calibrated_yield ?? plot.predicted_yield ?? '—'} kg</strong>
+                {plot.range_low !== undefined && plot.range_high !== undefined && (
+                  <span style={{ color: '#94a3b8' }}> ({plot.range_low}–{plot.range_high} kg)</span>
+                )}
+              </p>
+            ) : (
+              <p style={{ margin: 0, fontSize: '11px', color: '#64748b' }}>
+                Jumlah pohon: <strong>{Number(plot.tree_count || 0).toLocaleString('id-ID')} pohon</strong>
+              </p>
+            )}
+          </div>
+        </Popup>
+      </Marker>
+    ))
+  ), [filteredPlots, isStaff, setSelectedPlot]);
 
   const currentProvider = BASEMAP_PROVIDERS[activeBasemap];
 
@@ -312,18 +378,27 @@ export default function CoffeeMap({
           </div>
 
           <div className={`${showAddForm ? 'hidden' : 'hidden xl:flex'} items-center gap-3 pl-3 border-l border-slate-700 text-[11px] font-semibold text-slate-300`}>
-            <div className="whitespace-nowrap">
-              <span className="text-slate-400 text-[9px] block leading-tight">LUAS POLIGON</span>
-              <span className="text-emerald-400 font-extrabold">{totalLandArea.toLocaleString()} m²</span>
-            </div>
+            {isStaff && (
+              <div className="whitespace-nowrap">
+                <span className="text-slate-400 text-[9px] block leading-tight">LUAS POLIGON</span>
+                <span className="text-emerald-400 font-extrabold">{totalLandArea.toLocaleString()} m²</span>
+              </div>
+            )}
             <div className="whitespace-nowrap">
               <span className="text-slate-400 text-[9px] block leading-tight">RATA2 ELEVASI</span>
               <span className="text-sky-400 font-extrabold">{avgElevation} MDPL</span>
             </div>
-            <div className="hidden xl:block whitespace-nowrap">
-              <span className="text-slate-400 text-[9px] block leading-tight">PERKIRAAN PANEN</span>
-              <span className="text-amber-400 font-extrabold">{totalYield.toFixed(1)} kg</span>
-            </div>
+            {isStaff ? (
+              <div className="hidden xl:block whitespace-nowrap">
+                <span className="text-slate-400 text-[9px] block leading-tight">PERKIRAAN PANEN</span>
+                <span className="text-amber-400 font-extrabold">{totalYield.toFixed(1)} kg</span>
+              </div>
+            ) : (
+              <div className="hidden xl:block whitespace-nowrap">
+                <span className="text-slate-400 text-[9px] block leading-tight">JUMLAH POHON</span>
+                <span className="text-emerald-400 font-extrabold">{totalTrees.toLocaleString()} Pohon</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -444,7 +519,9 @@ export default function CoffeeMap({
       {/* Map Container */}
       <MapContainer 
         center={defaultCenter} 
-        zoom={14.5} 
+        zoom={14}
+        zoomSnap={1}
+        preferCanvas={true}
         scrollWheelZoom={true}
         zoomControl={false}
         attributionControl={false}
@@ -455,6 +532,8 @@ export default function CoffeeMap({
           key={currentProvider.id}
           attribution={currentProvider.attribution}
           url={currentProvider.url}
+          updateWhenZooming={false}
+          keepBuffer={4}
         />
 
         {/* Render Official Desa Kucur Administrative Boundary Polygon */}
@@ -478,87 +557,24 @@ export default function CoffeeMap({
             </Polygon>
 
             {/* Village Center Label Badge */}
-            <Marker position={[-7.9152, 112.5201]} icon={createVillageBadgeIcon()} interactive={false} />
+            <Marker position={[-7.9152, 112.5201]} icon={VILLAGE_BADGE_ICON} interactive={false} />
           </>
         )}
 
         {/* User Location Pulse Icon — only after a real GPS fix, so it never sits on top of the village label */}
-        {gpsActive && <Marker position={userLocation} icon={createUserIcon()} />}
+        {gpsActive && <Marker position={userLocation} icon={USER_LOCATION_ICON} />}
 
         {/* Render Spatial Polygons (Batas Lahan Kopi) */}
-        {showPolygons && filteredPlots.map(plot => {
-          const isWaspada = plot.status === 'Waspada';
-          const isArabica = (plot.coffee_type || '').toLowerCase() === 'arabica';
-          
-          const polygonCoords = generateSpatialPolygon(plot.lat, plot.lng, plot.land_area);
-
-          const fillColor = isWaspada ? '#ef4444' : (isArabica ? '#10b981' : '#f59e0b');
-          const strokeColor = isWaspada ? '#dc2626' : (isArabica ? '#059669' : '#d97706');
-
-          return (
-            <Polygon
-              key={`poly-${plot.id}`}
-              positions={polygonCoords}
-              pathOptions={{
-                color: strokeColor,
-                fillColor: fillColor,
-                fillOpacity: isWaspada ? 0.45 : 0.3,
-                weight: 2.5,
-                dashArray: isWaspada && showDiseaseZones ? '6, 6' : null
-              }}
-              eventHandlers={{
-                click: () => setSelectedPlot(plot)
-              }}
-            >
-              <Tooltip sticky permanent={false}>
-                <div style={{ fontFamily: 'Plus Jakarta Sans', fontSize: '11px', fontWeight: '700' }}>
-                  🏰 Poligon Lahan: {plot.farmer_name} ({plot.land_area || 1200} m²)
-                </div>
-              </Tooltip>
-            </Polygon>
-          );
-        })}
+        {showPolygons && polygonLayers}
 
         {/* Render Coffee Plots Markers */}
-        {showMarkers && filteredPlots.map(plot => (
-          <Marker 
-            key={plot.id} 
-            position={[plot.lat, plot.lng]} 
-            icon={createCustomIcon(plot.coffee_type, plot.status)}
-            eventHandlers={{
-              click: () => {
-                setSelectedPlot(plot);
-              },
-            }}
-          >
-            <Popup>
-              <div style={{ fontFamily: 'Plus Jakarta Sans', padding: '2px' }}>
-                <h4 style={{ margin: '0 0 4px 0', fontSize: '13px', fontWeight: '800', color: '#0f172a' }}>{plot.farmer_name}</h4>
-                <p style={{ margin: '0 0 2px 0', fontSize: '11px', color: '#64748b' }}>
-                  Varietas: <strong>{plot.coffee_type}</strong>
-                </p>
-                <p style={{ margin: '0 0 2px 0', fontSize: '11px', color: '#64748b' }}>
-                  Luas Poligon: <strong>{plot.land_area || 1200} m²</strong>
-                </p>
-                <p style={{ margin: '0 0 2px 0', fontSize: '11px', color: '#64748b' }}>
-                  Ketinggian: <strong>{plot.elevation} MDPL</strong>
-                </p>
-                <p style={{ margin: 0, fontSize: '11px', color: '#64748b' }}>
-                  Perkiraan panen: <strong style={{ color: '#10b981' }}>{plot.calibrated_yield ?? plot.predicted_yield ?? '—'} kg</strong>
-                  {plot.range_low !== undefined && plot.range_high !== undefined && (
-                    <span style={{ color: '#94a3b8' }}> ({plot.range_low}–{plot.range_high} kg)</span>
-                  )}
-                </p>
-              </div>
-            </Popup>
-          </Marker>
-        ))}
+        {showMarkers && markerLayers}
 
         {/* Render Marker Titik Baru yang Sedang Diinput / Digeser */}
         {showAddForm && newPlotCoords && !isNaN(Number(newPlotCoords.lat)) && !isNaN(Number(newPlotCoords.lng)) && (
           <Marker 
             position={[Number(newPlotCoords.lat), Number(newPlotCoords.lng)]}
-            icon={createNewPlotPinIcon()}
+            icon={NEW_PLOT_PIN_ICON}
             draggable={true}
             eventHandlers={{
               dragend: (e) => {
